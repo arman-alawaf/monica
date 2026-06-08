@@ -27,8 +27,12 @@
 >
 > If you want to browse the stable and current version, see the [4.x branch](https://github.com/monicahq/monica/tree/4.x).
 
+> [!NOTE]
+> **Branch `envobyte-assignment`** — This fork includes the [Envobyte Ltd. Backend Developer Assignment](ENVOBYTE_ASSIGNMENT.md): an extended tag system with REST API, contact filtering, Redis caching, and feature tests. See [Envobyte Backend Assignment](#envobyte-backend-assignment) below.
+
 ## Table of contents
 
+- [Envobyte Backend Assignment](#envobyte-backend-assignment)
 - [Introduction](#introduction)
   - [Features](#features)
   - [Who is it for?](#who-is-it-for)
@@ -46,6 +50,107 @@
 - [Team](#team)
 - [Thank you, open source](#thank-you-open-source)
 - [License](#license)
+
+## Envobyte Backend Assignment
+
+**Author:** Md. Arman Sharif  
+**Branch:** `envobyte-assignment`  
+**Base project:** [Monica CRM](https://github.com/monicahq/monica)  
+**Full write-up:** [ENVOBYTE_ASSIGNMENT.md](ENVOBYTE_ASSIGNMENT.md)
+
+This assignment extends Monica’s tag system so contacts can be tagged, filtered, and managed via a REST API with usage analytics and Redis caching.
+
+### Approach
+
+Monica already has vault-scoped **tags** (mainly for journal posts via `post_tag`) and a separate **labels** system for contacts. Rather than overloading labels, this implementation:
+
+1. Adds a polymorphic **`taggables`** pivot so contacts (and future models like activities) share one tagging schema.
+2. Extends the existing **`tags`** table with `tag_category` and `color`.
+3. Keeps **`post_tag`** unchanged so journal functionality is not broken.
+4. Follows Monica conventions: domain services (`app/Domains/Contact/ManageTags/`), Sanctum API auth, and Laravel API Resources.
+
+### API endpoints
+
+All routes require Sanctum authentication (`Authorization: Bearer {token}`).
+
+| Method | Path                              | Description                                            |
+| ------ | --------------------------------- | ------------------------------------------------------ |
+| GET    | `/api/tags`                       | List tags with usage counts (cached)                   |
+| POST   | `/api/tags`                       | Create tag                                             |
+| PUT    | `/api/tags/{id}`                  | Update tag                                             |
+| DELETE | `/api/tags/{id}`                  | Delete tag (optional `reassign_tag_id`)                |
+| GET    | `/api/contacts`                   | List contacts; `?tags[]=1&tags[]=2` uses **AND** logic |
+| POST   | `/api/contacts/{id}/tags`         | Attach tags (`tag_ids` array)                          |
+| DELETE | `/api/contacts/{id}/tags/{tagId}` | Detach a tag                                           |
+
+Contact filtering uses a **single SQL subquery** with `HAVING COUNT(DISTINCT tag_id) = N` — no application-level loops. Pagination and `?sort=name` work alongside tag filters.
+
+### Caching
+
+| Setting | Value                            |
+| ------- | -------------------------------- |
+| Store   | Redis (`TAGS_CACHE_STORE=redis`) |
+| TTL     | 10 minutes                       |
+| Key     | `tags:account:{account_id}:list` |
+
+Cache is invalidated on tag create, update, delete, attach, and detach.
+
+### Assumptions
+
+- Tags remain **vault-scoped**; the API aggregates tags across all vaults in the user’s account.
+- `vault_id` defaults to the account’s first vault when omitted on create.
+- Usage counts reflect **contact** attachments via `taggables`, not journal post tags.
+- Monica’s `DatabaseSeeder` is empty — register a user at the web UI after setup (standard Monica behaviour).
+
+### Trade-offs
+
+| Decision                | Rationale                                                           |
+| ----------------------- | ------------------------------------------------------------------- |
+| Polymorphic `taggables` | Future-proofs for activities; matches assignment spec               |
+| Keep `post_tag` pivot   | Avoids breaking existing journal tag UI                             |
+| Separate from labels    | Labels have their own UI/semantics; tags serve the API requirements |
+| Account-level cache key | Tag list spans vaults; simple invalidation                          |
+
+### Setup (Docker)
+
+```bash
+cp .env.example.sail .env
+
+docker compose up -d mariadb redis memcached meilisearch mailpit laravel.test
+
+docker compose exec laravel.test composer install
+docker compose exec laravel.test php artisan key:generate
+docker compose exec laravel.test php artisan migrate
+docker compose exec laravel.test php artisan db:seed
+
+# Required: frontend assets are not committed
+docker compose exec laravel.test bash -c "corepack enable && yarn install && yarn build"
+```
+
+Open **http://localhost:8888** (or your `APP_PORT`), register an account, then create an API token under **Settings → API tokens** with `read` and `write` permissions.
+
+**Run assignment tests:**
+
+```bash
+# One-time: create SQLite test database
+docker compose exec laravel.test touch database/database-test.sqlite
+docker compose exec laravel.test php artisan migrate --database=testing --force
+
+docker compose exec laravel.test php artisan test --filter=TagApiTest
+```
+
+### Tests
+
+`tests/Feature/Domains/Contact/ManageTags/TagApiTest.php` covers:
+
+1. Creating a tag and verifying it appears in the list
+2. Attaching two tags to a contact and filtering by both (AND logic)
+3. Deleting a tag that is attached to contacts (detach behaviour)
+4. Cache invalidation on tag creation
+
+### Files changed
+
+See [ENVOBYTE_ASSIGNMENT.md](ENVOBYTE_ASSIGNMENT.md) for the complete file list, SQL examples, and troubleshooting (including `ViteManifestNotFoundException`).
 
 ## Introduction
 

@@ -18,16 +18,16 @@ New code follows Monica's domain-driven layout (`app/Domains/Contact/ManageTags/
 
 All endpoints require Sanctum authentication (`Authorization: Bearer {token}`).
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/tags` | List tags with usage counts (cached) |
-| POST | `/api/tags` | Create tag (`name`, optional `tag_category`, `color`, `vault_id`) |
-| PUT | `/api/tags/{id}` | Update tag |
-| DELETE | `/api/tags/{id}` | Delete tag (optional `reassign_tag_id` body param) |
-| GET | `/api/contacts` | List contacts; filter with `?tags[]=1&tags[]=2` (AND logic) |
-| GET | `/api/contacts/{id}` | Show contact |
-| POST | `/api/contacts/{id}/tags` | Attach tags (`tag_ids` array) |
-| DELETE | `/api/contacts/{id}/tags/{tagId}` | Detach tag |
+| Method | Path                              | Description                                                       |
+| ------ | --------------------------------- | ----------------------------------------------------------------- |
+| GET    | `/api/tags`                       | List tags with usage counts (cached)                              |
+| POST   | `/api/tags`                       | Create tag (`name`, optional `tag_category`, `color`, `vault_id`) |
+| PUT    | `/api/tags/{id}`                  | Update tag                                                        |
+| DELETE | `/api/tags/{id}`                  | Delete tag (optional `reassign_tag_id` body param)                |
+| GET    | `/api/contacts`                   | List contacts; filter with `?tags[]=1&tags[]=2` (AND logic)       |
+| GET    | `/api/contacts/{id}`              | Show contact                                                      |
+| POST   | `/api/contacts/{id}/tags`         | Attach tags (`tag_ids` array)                                     |
+| DELETE | `/api/contacts/{id}/tags/{tagId}` | Detach tag                                                        |
 
 Responses use Laravel's standard JSON envelope (`data`, `links`, `meta` for collections).
 
@@ -52,10 +52,10 @@ This ensures a contact must have **all** specified tags. Pagination and sorting 
 
 ## Caching
 
-| Setting | Value |
-|---------|-------|
-| Store | Redis (`TAGS_CACHE_STORE=redis`) |
-| TTL | 10 minutes (600 seconds) |
+| Setting    | Value                            |
+| ---------- | -------------------------------- |
+| Store      | Redis (`TAGS_CACHE_STORE=redis`) |
+| TTL        | 10 minutes (600 seconds)         |
 | Key format | `tags:account:{account_id}:list` |
 
 **Invalidation points** (cache is cleared on every mutation):
@@ -84,32 +84,64 @@ Migration: `2026_06_07_100000_extend_tags_system.php`
 
 ## Trade-offs
 
-| Decision | Rationale |
-|----------|-----------|
-| Polymorphic `taggables` instead of `contact_tag` | Future-proofs for activities; assignment explicitly requested polymorphic design |
-| Keep `post_tag` pivot | Avoids breaking existing journal tag UI and services |
-| Separate from labels | Labels have colors, descriptions, and existing UI; tags serve the assignment's API requirements |
-| Account-level cache key | Tag list spans all vaults; single key simplifies invalidation |
-| Service layer for mutations | Matches Monica conventions; centralizes cache invalidation and permission checks |
+| Decision                                         | Rationale                                                                                       |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Polymorphic `taggables` instead of `contact_tag` | Future-proofs for activities; assignment explicitly requested polymorphic design                |
+| Keep `post_tag` pivot                            | Avoids breaking existing journal tag UI and services                                            |
+| Separate from labels                             | Labels have colors, descriptions, and existing UI; tags serve the assignment's API requirements |
+| Account-level cache key                          | Tag list spans all vaults; single key simplifies invalidation                                   |
+| Service layer for mutations                      | Matches Monica conventions; centralizes cache invalidation and permission checks                |
 
 ## Setup (Docker)
 
 ```bash
 # Copy environment file and configure
-cp .env.example .env
+cp .env.example.sail .env
 # Set DB_CONNECTION=mysql, DB_HOST=mariadb, REDIS_HOST=redis, CACHE_STORE=redis
 
 # Start containers
-docker compose up -d
+docker compose up -d mariadb redis memcached meilisearch mailpit laravel.test
 
-# Install dependencies and migrate
+# Install PHP dependencies and migrate
 docker compose exec laravel.test composer install
 docker compose exec laravel.test php artisan key:generate
 docker compose exec laravel.test php artisan migrate
 docker compose exec laravel.test php artisan db:seed
 
+# Build frontend assets (required — public/build is not in git)
+docker compose exec laravel.test bash -c "corepack enable && yarn install && yarn build"
+
 # Run assignment tests
 docker compose exec laravel.test php artisan test --filter=TagApiTest
+```
+
+### Fix: `ViteManifestNotFoundException`
+
+Monica uses [Vite](https://vitejs.dev/) for frontend assets. The file `public/build/manifest.json` is **gitignored**, so a fresh clone will show:
+
+> Vite manifest not found at: /var/www/html/public/build/manifest.json
+
+**Fix — build assets once inside Docker:**
+
+```powershell
+docker compose exec laravel.test bash -c "corepack enable && yarn install && yarn build"
+```
+
+Then refresh http://localhost:8888 (or your `APP_PORT`).
+
+**Alternative — run Vite dev server** (for active frontend development):
+
+```powershell
+docker compose exec laravel.test bash -c "corepack enable && yarn install && yarn dev --host"
+```
+
+Keep that running in a separate terminal; Vite serves assets on port `5173` (mapped in `.env` as `VITE_PORT`).
+
+**Create test database for PHPUnit** (one-time):
+
+```powershell
+docker exec monica-laravel.test-1 touch /var/www/html/database/database-test.sqlite
+docker exec monica-laravel.test-1 php artisan migrate --database=testing --force
 ```
 
 ## Tests
@@ -124,6 +156,7 @@ Feature tests in `tests/Feature/Domains/Contact/ManageTags/TagApiTest.php`:
 ## Files Added / Modified
 
 **New:**
+
 - `database/migrations/2026_06_07_100000_extend_tags_system.php`
 - `app/Domains/Contact/ManageTags/` (API controllers + services)
 - `app/Http/Resources/TagResource.php`, `ContactResource.php`
@@ -132,6 +165,7 @@ Feature tests in `tests/Feature/Domains/Contact/ManageTags/TagApiTest.php`:
 - `tests/Feature/Domains/Contact/ManageTags/TagApiTest.php`
 
 **Modified:**
+
 - `app/Models/Tag.php` — `tag_category`, `color`, `contacts()` morph relation
 - `app/Models/Contact.php` — `tags()` morph relation
 - `routes/api.php` — tag and contact API routes
